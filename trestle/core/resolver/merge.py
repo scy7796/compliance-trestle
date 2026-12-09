@@ -60,6 +60,10 @@ ITEM_EXCLUDE_MAP = {
     'Part': PART_EXCLUDE,
     'Property': PROPERTY_EXCLUDE,
     'Parameter': PARAMETER_EXCLUDE,
+    'Parameter1': PARAMETER_EXCLUDE,
+    'Parameter2': PARAMETER_EXCLUDE,
+    'Group1': CONTROL_EXCLUDE,
+    'Group2': CONTROL_EXCLUDE,
     'Control': CONTROL_EXCLUDE,
     'Catalog': CATALOG_EXCLUDE,
 }
@@ -97,11 +101,37 @@ class Merge(Pipeline.Filter):
         merged = False
         item_id = self._get_id(item)
         if item_id is not None:
-            for other in dest:
+            for idx, other in enumerate(dest):
                 other_id = self._get_id(other)
                 if other_id != item_id:
                     continue
                 if merge_method == prof.CombinationMethodValidValues.merge.value:
+                    if isinstance(other, com.Parameter2) and isinstance(item, com.Parameter1) and item.values:
+                        data = other.model_dump(by_alias=True, exclude={'select'}, exclude_none=True)
+                        other = com.Parameter1.model_validate(data)
+                        dest[idx] = other
+                    elif isinstance(other, com.Parameter1) and isinstance(item, com.Parameter2) and item.select:
+                        data = other.model_dump(by_alias=True, exclude={'values'}, exclude_none=True)
+                        other = com.Parameter2.model_validate(data)
+                        dest[idx] = other
+                    elif (
+                        isinstance(other, cat.Group1)
+                        and not other.groups
+                        and isinstance(item, cat.Group2)
+                        and item.controls
+                    ):
+                        data = other.model_dump(by_alias=True, exclude={'groups'}, exclude_none=True)
+                        other = cat.Group2.model_validate(data)
+                        dest[idx] = other
+                    elif (
+                        isinstance(other, cat.Group2)
+                        and not other.controls
+                        and isinstance(item, cat.Group1)
+                        and item.groups
+                    ):
+                        data = other.model_dump(by_alias=True, exclude={'controls'}, exclude_none=True)
+                        other = cat.Group1.model_validate(data)
+                        dest[idx] = other
                     self._merge_items(other, item, merge_method)
                 merged = True
                 break
@@ -129,6 +159,9 @@ class Merge(Pipeline.Filter):
         item_type = type(src).__name__
         if attr in ITEM_EXCLUDE_MAP.get(item_type, []):
             return
+        dest_fields = getattr(type(dest), 'model_fields', None)
+        if dest_fields is not None and attr not in dest_fields:
+            raise TrestleError(f'Cannot merge incompatible {type(dest).__name__} and {item_type} attribute "{attr}".')
         dest_attr = getattr(dest, attr, None)
         if dest_attr and isinstance(dest_attr, list):
             self._merge_lists(dest_attr, src_attr, merge_method)
@@ -214,7 +247,8 @@ class Merge(Pipeline.Filter):
             if hasattr(self._profile.merge, 'custom') and self._profile.merge.custom is not None:
                 raise TrestleError('Profile with custom merge is not supported.')
             if hasattr(self._profile.merge, 'as_is') and self._profile.merge.as_is is not None:
-                as_is = self._profile.merge.as_is
+                raw_as_is = self._profile.merge.as_is
+                as_is = bool(raw_as_is.root if hasattr(raw_as_is, 'root') else raw_as_is)
             if self._profile.merge.combine is None:
                 logger.debug('Profile has merge but no combine so defaulting to combine/merge.')
                 merge_method = prof.CombinationMethodValidValues.merge.value
