@@ -545,3 +545,112 @@ def test_remote_profile_relative_cat(tmp_trestle_dir: pathlib.Path) -> None:
     profile_path = 'https://raw.githubusercontent.com/usnistgov/oscal-content/690f517daaf3a6cbb4056d3cde6eae2756765620/nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_LOW-baseline_profile.json'
     resolved_cat = ProfileResolver.get_resolved_profile_catalog(tmp_trestle_dir, profile_path)
     assert len(resolved_cat.groups) > 10
+
+
+def test_profile_resolver_set_values_on_select_param(
+    tmp_trestle_dir: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test setting values on choice-based Parameter2 and select on Parameter1."""
+    cat_path = test_utils.JSON_TEST_DATA_PATH / test_utils.SIMPLIFIED_NIST_CATALOG_NAME
+    catalog = cat.Catalog.oscal_read(cat_path)
+    catalog.groups[0].controls[0].params[1].props = [
+        com.Property(name='catalog-prop', value='kept', ns='https://example.com/ns')
+    ]
+    catalog.groups[0].controls[0].params[1].remarks = 'kept-remark'
+    catalog.groups[0].controls[0].params[2] = com.Parameter2(
+        id='ac-1_prm_3', select=com.ParameterSelection(choice=['org', 'system'])
+    )
+    catalog.groups[0].controls[0].params[3] = com.Parameter2(
+        id='ac-1_prm_4', select=com.ParameterSelection(how_many='one', choice=['daily', 'weekly'])
+    )
+    catalog.params[1] = com.Parameter2(
+        id='loose_2', label='loose_2_label', select=com.ParameterSelection(choice=['opt-a', 'opt-b'])
+    )
+    cat_dst = tmp_trestle_dir / 'catalogs/nist_cat/catalog.json'
+    cat_dst.parent.mkdir(parents=True, exist_ok=True)
+    catalog.oscal_write(cat_dst)
+
+    profile = gens.generate_sample_model(prof.Profile)
+    profile.imports = [prof.Import1(href='trestle://catalogs/nist_cat/catalog.json', include_all={})]
+    profile.modify = prof.Modify(
+        set_parameters=[
+            prof.SetParameters(
+                param_id='ac-1_prm_2',
+                label='designated official',
+                values=['Chief Information Security Officer'],
+                props=[com.Property(name='custom-prop', value='custom-val')],
+            ),
+            prof.SetParameters1(
+                param_id='ac-1_prm_1',
+                select=com.ParameterSelection(how_many='one', choice=['all employees', 'contractors']),
+            ),
+            prof.SetParameters(
+                param_id='ac-1_prm_3',
+                class_='operational',
+                depends_on='ac-1_prm_1',
+                label='policy scope',
+                usage='Specify scope',
+            ),
+            prof.SetParameters1(
+                param_id='ac-1_prm_4',
+                select=com.ParameterSelection(how_many='one-or-more', choice=['monthly', 'annually']),
+            ),
+            prof.SetParameters1(
+                param_id='loose_1',
+                select=com.ParameterSelection(how_many='one', choice=['loose-choice-1', 'loose-choice-2']),
+            ),
+            prof.SetParameters(param_id='loose_2', values=['loose-assigned-val']),
+            prof.SetParameters(values=['missing-param-id']),
+        ]
+    )
+    prof_path = tmp_trestle_dir / 'profiles/select_override/profile.json'
+    prof_path.parent.mkdir(parents=True, exist_ok=True)
+    profile.oscal_write(prof_path)
+
+    with caplog.at_level('WARNING'):
+        resolved = ProfileResolver.get_resolved_profile_catalog(
+            tmp_trestle_dir, prof_path, param_rep=ParameterRep.VALUE_OR_LABEL_OR_CHOICES
+        )
+    assert 'SetParameter for param_id None not found in catalog' in caplog.text
+
+    ac_1 = CatalogInterface(resolved).get_control('ac-1')
+    params = {p.id: p for p in ac_1.params}
+    loose_params = {p.id: p for p in resolved.params}
+
+    assert isinstance(params['ac-1_prm_2'], com.Parameter1)
+    assert params['ac-1_prm_2'].values == ['Chief Information Security Officer']
+    assert params['ac-1_prm_2'].label == 'designated official'
+    assert params['ac-1_prm_2'].remarks == 'kept-remark'
+    props_by_name = {prop.name: prop for prop in params['ac-1_prm_2'].props}
+    assert set(props_by_name) == {'catalog-prop', 'custom-prop'}
+    assert str(props_by_name['catalog-prop'].ns) == 'https://example.com/ns'
+    assert 'Chief Information Security Officer access control policy' in ac_1.parts[0].parts[0].parts[0].prose
+
+    assert isinstance(params['ac-1_prm_1'], com.Parameter2)
+    assert params['ac-1_prm_1'].select.how_many == com.HowManyValidValues.one
+    assert params['ac-1_prm_1'].select.choice == ['all employees', 'contractors']
+    assert params['ac-1_prm_1'].label == 'organization-defined personnel or roles'
+    assert len(params['ac-1_prm_1'].props) == 1
+    assert len(params['ac-1_prm_1'].links) == 1
+    assert len(params['ac-1_prm_1'].constraints) == 1
+    assert len(params['ac-1_prm_1'].guidelines) == 1
+    assert 'all employees; contractors' in ac_1.parts[0].parts[0].prose
+
+    assert isinstance(params['ac-1_prm_3'], com.Parameter2)
+    assert params['ac-1_prm_3'].class_ == 'operational'
+    assert params['ac-1_prm_3'].depends_on == 'ac-1_prm_1'
+    assert params['ac-1_prm_3'].label == 'policy scope'
+    assert params['ac-1_prm_3'].usage == 'Specify scope'
+    assert params['ac-1_prm_3'].select.choice == ['org', 'system']
+
+    assert isinstance(params['ac-1_prm_4'], com.Parameter2)
+    assert params['ac-1_prm_4'].select.how_many == com.HowManyValidValues.one_or_more
+    assert params['ac-1_prm_4'].select.choice == ['monthly', 'annually']
+
+    assert isinstance(loose_params['loose_1'], com.Parameter2)
+    assert loose_params['loose_1'].label == 'loose_1_label'
+    assert loose_params['loose_1'].select.choice == ['loose-choice-1', 'loose-choice-2']
+
+    assert isinstance(loose_params['loose_2'], com.Parameter1)
+    assert loose_params['loose_2'].label == 'loose_2_label'
+    assert loose_params['loose_2'].values == ['loose-assigned-val']

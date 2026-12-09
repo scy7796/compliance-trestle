@@ -14,7 +14,7 @@
 """Create resolved catalog from profile."""
 
 import logging
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Union
 
 import trestle.oscal.catalog as cat
 import trestle.oscal.profile as prof
@@ -197,7 +197,22 @@ class Modify(Pipeline.Filter):
         Modify._add_to_trestle_props(control, add)
 
     @staticmethod
-    def _set_overwrite_items(param: common.Parameter, set_param: prof.SetParameter) -> None:
+    def _set_overwrite_items(
+        param: common.Parameter, set_param: Union[prof.SetParameters, prof.SetParameters1]
+    ) -> common.Parameter:
+        # Handle Union type: SetParameters has values, SetParameters1 has select
+        if hasattr(set_param, 'values') and set_param.values:
+            if hasattr(param, 'values'):
+                param.values = set_param.values
+            else:
+                data = param.model_dump(by_alias=True, exclude={'select'}, exclude_none=True)
+                param = common.Parameter1.model_validate({**data, 'values': set_param.values})
+        elif hasattr(set_param, 'select') and set_param.select:
+            if hasattr(param, 'select'):
+                param.select = set_param.select
+            else:
+                data = param.model_dump(by_alias=True, exclude={'values'}, exclude_none=True)
+                param = common.Parameter2.model_validate({**data, 'select': set_param.select})
         # these overwrite
         if set_param.class_:
             param.class_ = set_param.class_
@@ -207,15 +222,10 @@ class Modify(Pipeline.Filter):
             param.label = set_param.label
         if set_param.usage:
             param.usage = set_param.usage
-        # Handle Union type: SetParameters has values, SetParameters1 has select
-        # Also check destination param has the field before setting
-        if hasattr(set_param, 'values') and set_param.values and hasattr(param, 'values'):
-            param.values = set_param.values
-        if hasattr(set_param, 'select') and set_param.select and hasattr(param, 'select'):
-            param.select = set_param.select
+        return param
 
     @staticmethod
-    def _set_appended_items(param: common.Parameter, set_param: prof.SetParameter) -> None:
+    def _set_appended_items(param: common.Parameter, set_param: Union[prof.SetParameters, prof.SetParameters1]) -> None:
         # these append
         if set_param.constraints:
             # Pydantic v2: Avoid setting empty list (min_length=1 validation)
@@ -233,7 +243,9 @@ class Modify(Pipeline.Filter):
                 param.guidelines = new_guidelines
 
     @staticmethod
-    def _set_replaced_or_appended_items(param: common.Parameter, set_param: prof.SetParameter) -> None:
+    def _set_replaced_or_appended_items(
+        param: common.Parameter, set_param: Union[prof.SetParameters, prof.SetParameters1]
+    ) -> None:
         # these replace or append
         if set_param.props:
             new_props = as_list(param.props)
@@ -254,13 +266,16 @@ class Modify(Pipeline.Filter):
                     new_links.append(link)
             param.links = new_links
 
-    def _set_parameter_in_control_or_loose(self, set_param: prof.SetParameter) -> None:
+    def _set_parameter_in_control_or_loose(self, set_param: Union[prof.SetParameters, prof.SetParameters1]) -> None:
         """
         Find the control with the param_id in it and set the parameter contents.
 
         It modifies controls in the control_dict not the catalog.
         Parameters are either bound to a control or are 'loose' and bound to the catalog itself.
         """
+        if not set_param.param_id:
+            logger.warning(f'SetParameter for param_id {set_param.param_id} not found in catalog')
+            return
         # find the target param in control or the catalog's loose ones, i.e. catalog.params
         control = self._catalog_interface.get_control_by_param_id(set_param.param_id)
         loose_param = False
@@ -282,7 +297,7 @@ class Modify(Pipeline.Filter):
         # rules here follow https://pages.nist.gov/OSCAL/concepts/processing/profile-resolution/
         # see 'Modify Phase' and Setting Parameters
 
-        Modify._set_overwrite_items(param, set_param)
+        param = Modify._set_overwrite_items(param, set_param)
         Modify._set_appended_items(param, set_param)
         Modify._set_replaced_or_appended_items(param, set_param)
 
